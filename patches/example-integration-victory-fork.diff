@@ -1,0 +1,50 @@
+diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
+index 84f58d1b..ff58c5c5 100644
+--- a/apps/victory/src/run.rs
++++ b/apps/victory/src/run.rs
+@@ -223,6 +223,10 @@ pub fn run(
+     // SAFETY: as above.
+     #[cfg(windows)]
+     unsafe { victory_hle::lockhook::install(image.base()) };
++    // RobbinU: the manual gearbox (acts on the player's car in manual mode only).
++    // SAFETY: as above.
++    #[cfg(windows)]
++    unsafe { victory_hle::manual_gearbox::install(image.base()) };
+     // SAFETY: imports are bound; from here on we run title code.
+     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
+     let code = main
+diff --git a/crates/victory-hle/src/lib.rs b/crates/victory-hle/src/lib.rs
+index a014756d..b01f203f 100644
+--- a/crates/victory-hle/src/lib.rs
++++ b/crates/victory-hle/src/lib.rs
+@@ -18,6 +18,8 @@ pub mod readback;
+ pub mod chunkmeter;
+ #[cfg(windows)]
+ pub mod lockhook; // (coder H) F23 engine buffer lock hooks (VICTORY_LOCK_METER)
++#[cfg(windows)]
++pub mod manual_gearbox; // RobbinU manual gearbox (B+X switches; VICTORY_MANUAL)
+ mod image_watch;
+ #[cfg(all(windows, feature = "diagnostics"))]
+ pub use victory_gpu::frame_phase;
+diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
+index 5813a367..299eb6fc 100644
+--- a/crates/victory-hle/src/modules/gameinput.rs
++++ b/crates/victory-hle/src/modules/gameinput.rs
+@@ -1030,6 +1030,17 @@ impl State {
+     ) -> Vec<Event> {
+         let now = now();
+         let mut events = std::mem::take(&mut self.pending);
++        // RobbinU: the manual gearbox takes its shift taps and switch out of the real pads.
++        #[cfg(windows)]
++        let pads = {
++            let at = Instant::now();
++            pads.map(|p| {
++                p.map(|mut p| {
++                    p.buttons = crate::manual_gearbox::filter_pad(p.buttons, p.left_trigger, p.right_trigger, at);
++                    p
++                })
++            })
++        };
+         if one_pad {
+             // The keyboard and (Neptune) the mouse and its wheel, merged with the pads.
+             let keyboard = if *KEYBOARD_FEEDS_PAD {
