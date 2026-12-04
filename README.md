@@ -1,6 +1,6 @@
-# GTA VI Manual Gearbox
+# Manual 6
 
-A semi-realistic manual gearbox for GTA VI (Xbox Series build **1.0.2.1**) on **VIctory-family PC layers**
+Manual 6 is a semi-realistic manual gearbox for GTA VI (Xbox Series build **1.0.2.1**) on **VIctory-family PC layers**
 (VIctory forks, Darner, cherrypick and other Rust forks of VIctory), played with a **controller**.
 
 It doesn't replace the game's gearbox, it *drives* it: the game's own clutch, shift timing, torque cut, rev limiter
