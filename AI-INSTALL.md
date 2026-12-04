@@ -26,7 +26,7 @@ Copy `src/manual_gearbox/` (both `mod.rs` and `hook.rs`) into that crate's `src/
 
 ```rust
 #[cfg(windows)]
-pub mod manual_gearbox; // RobbinU manual gearbox
+pub mod manual_gearbox; // Manual gearbox
 ```
 
 Dependencies it needs (most forks have them already): `anyhow`, `tracing`, and `windows-sys` (0.59 or newer) with

@@ -6,7 +6,7 @@ index 84f58d1b..ff58c5c5 100644
      // SAFETY: as above.
      #[cfg(windows)]
      unsafe { victory_hle::lockhook::install(image.base()) };
-+    // RobbinU: the manual gearbox (acts on the player's car in manual mode only).
++    // Manual gearbox (acts on the player's car in manual mode only).
 +    // SAFETY: as above.
 +    #[cfg(windows)]
 +    unsafe { victory_hle::manual_gearbox::install(image.base()) };
@@ -22,7 +22,7 @@ index a014756d..b01f203f 100644
  #[cfg(windows)]
  pub mod lockhook; // (coder H) F23 engine buffer lock hooks (VICTORY_LOCK_METER)
 +#[cfg(windows)]
-+pub mod manual_gearbox; // RobbinU manual gearbox (B+X switches; VICTORY_MANUAL)
++pub mod manual_gearbox; // Manual gearbox (B+X switches; VICTORY_MANUAL)
  mod image_watch;
  #[cfg(all(windows, feature = "diagnostics"))]
  pub use victory_gpu::frame_phase;
@@ -34,7 +34,7 @@ index 5813a367..299eb6fc 100644
      ) -> Vec<Event> {
          let now = now();
          let mut events = std::mem::take(&mut self.pending);
-+        // RobbinU: the manual gearbox takes its shift taps and switch out of the real pads.
++        // The manual gearbox takes its shift taps and switch out of the real pads.
 +        #[cfg(windows)]
 +        let pads = {
 +            let at = Instant::now();

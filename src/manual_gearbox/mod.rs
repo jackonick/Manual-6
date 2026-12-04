@@ -1,4 +1,4 @@
-//! RobbinU manual gearbox for GTA VI (Xbox Series build 1.0.2.1) on VIctory-family
+//! Manual gearbox for GTA VI (Xbox Series build 1.0.2.1) on VIctory-family
 //! layers. Drop this folder into your layer's crate, call [`install`] with the title's
 //! mapped image base before title code runs, and pass every gamepad reading through
 //! [`filter_pad`]. See README.md / AI-INSTALL.md / SPEC.md beside it.

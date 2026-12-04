@@ -1,4 +1,4 @@
-# RobbinU manual gearbox: an always-on-top, click-through gear display in the bottom-right corner of a screen,
+# Manual gearbox: an always-on-top, click-through gear display in the bottom-right corner of a screen,
 # read from the file the layer keeps (VICTORY_MANUAL_HUD). Hidden on foot. Closes itself when the game exits.
 #   big gear (R, 1-9), M = manual / A = automatic, a rev bar (green, yellow past 80 %, red past 92 %),
 #   and the whole display flashes red when a downshift is refused (it would over-rev).

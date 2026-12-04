@@ -1,4 +1,4 @@
-# RobbinU Manual Gearbox
+# GTA VI Manual Gearbox
 
 A semi-realistic manual gearbox for GTA VI (Xbox Series build **1.0.2.1**) on **VIctory-family PC layers**
 (VIctory forks, Darner, cherrypick and other Rust forks of VIctory), played with a **controller**.
