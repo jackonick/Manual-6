@@ -34,7 +34,7 @@ $type = $form.GetType()
 $type.GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($form, $true, $null)
 $form.Add_Shown({ [GearWin]::ClickThrough($form.Handle) })
 
-$state = @{ Driving = $false; Manual = $false; Gear = 'N'; Revs = 0.0; Rpm = 0; Refused = $false; Last = '' }
+$state = @{ Driving = $false; Manual = $false; Gear = 'N'; Revs = 0.0; Rpm = 0; Refused = $false; Clutch = $false; Last = '' }
 $bigFont = New-Object System.Drawing.Font('Consolas', 44, [System.Drawing.FontStyle]::Bold)
 $smallFont = New-Object System.Drawing.Font('Consolas', 11, [System.Drawing.FontStyle]::Bold)
 $form.Add_Paint({
@@ -44,7 +44,8 @@ $form.Add_Paint({
     $bg = if ($state.Refused) { [System.Drawing.Color]::FromArgb(140, 0, 0) } else { [System.Drawing.Color]::Black }
     $g.Clear($bg)
     $white = [System.Drawing.Brushes]::White
-    $g.DrawString($state.Gear, $bigFont, $white, 12, 4)
+    $gearBrush = if ($state.Clutch) { [System.Drawing.Brushes]::Gold } else { $white }
+    $g.DrawString($state.Gear, $bigFont, $gearBrush, 12, 4)
     $mode = if ($state.Manual) { 'MANUAL' } else { 'AUTO' }
     $modeBrush = if ($state.Manual) { [System.Drawing.Brushes]::Gold } else { [System.Drawing.Brushes]::Gray }
     $g.DrawString($mode, $smallFont, $modeBrush, 80, 14)
@@ -72,6 +73,7 @@ $timer.Add_Tick({
     if ($f.Count -lt 6) { return }
     $state.Driving = $f[0] -eq '1'; $state.Manual = $f[1] -eq '1'; $state.Gear = $f[2]
     $state.Revs = [double]::Parse($f[3], [cultureinfo]::InvariantCulture); $state.Rpm = [int]$f[4]; $state.Refused = $f[5] -eq '1'
+    $state.Clutch = $f.Count -ge 7 -and $f[6] -eq '1'
     $form.Opacity = if ($state.Driving) { 0.8 } else { 0.0 }
     $form.Invalidate()
 })

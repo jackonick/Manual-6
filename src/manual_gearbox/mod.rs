@@ -35,6 +35,11 @@
 //! [`TAP`] gives the game its own action back, in automatic at once). A
 //! downshift that would over-rev is refused. `VICTORY_MANUAL_KEYS=up,down`
 //! picks other buttons (names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW).
+//! LB held (manual) is the clutch: the gearbox's drive state (`+0x50`) is 3, no
+//! torque to the wheels, from each update's return to the next's entry, where
+//! the game's own comes back (`VICTORY_MANUAL_CLUTCH=<button>`, `off` none).
+//! Optional layer hooks: [`set_in_vehicle`] (the game's word on sitting in a
+//! vehicle: nothing on foot) and [`set_reading_sink`] (readings for a gauge).
 //! `VICTORY_MANUAL_LOG=1` logs the gearboxes twice a second.
 //! `VICTORY_MANUAL_HUD=<file>`: a line for the gear display (`Gear-Overlay.ps1`)
 //! is kept in that file, rewritten when it changes (at most ten times a second):
@@ -61,6 +66,11 @@ const HIGHEST: u64 = 0xd8;
 const LOWEST: u64 = 0xdc;
 const REVERSE: u64 = 0xe4;
 const FIRST: u64 = 0xe8;
+/// The gearbox's drive state (`0x145199b70`, after the update, gives the wheels the engine's torque by it:
+/// 0 all, 1 and 2 all unless the byte at +0x6c is set, 3 none, 4 times the clutch at +0x58, others none).
+const DRIVE_STATE: u64 = 0x50;
+/// The state the clutch held puts it in: no torque to the wheels.
+const DRIVE_NONE: i32 = 3;
 
 /// A press shorter than this is a shift; longer, the game gets the button.
 const TAP: Duration = Duration::from_millis(250);
@@ -152,9 +162,66 @@ static KEYS: LazyLock<(u32, u32)> = LazyLock::new(|| {
 
 static LOG: LazyLock<bool> = LazyLock::new(|| env_on("VICTORY_MANUAL_LOG"));
 
+/// The clutch button: held in manual while driving, the drive is out after every gearbox update (the
+/// throttle revs the engine, the wheels are free), and the title does not see the button. `VICTORY_MANUAL_CLUTCH=<button>` (default LB, the game's holster / trunk button in a car;
+/// on foot it passes untouched), `off` for none.
+static CLUTCH_KEY: LazyLock<u32> = LazyLock::new(|| match std::env::var("VICTORY_MANUAL_CLUTCH") {
+    Ok(v) if matches!(v.trim(), "0" | "off" | "none") => 0,
+    Ok(v) => pad::named(&v).unwrap_or_else(|| {
+        tracing::warn!(key = %v, "VICTORY_MANUAL_CLUTCH: not a button name; LB kept");
+        pad::LB
+    }),
+    Err(_) => pad::LB,
+});
+/// What the gearbox shows of the player's car, for a layer's gauge ([`set_reading_sink`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Reading {
+    /// Engine revs now.
+    pub rpm: f32,
+    /// The engine's top (its rev limiter), rpm.
+    pub top_rpm: f32,
+    /// -1 reverse, 0 neutral, 1.. the forward gears.
+    pub gear: i32,
+    /// The clutch button is held.
+    pub clutch: bool,
+    /// Manual (else automatic).
+    pub manual: bool,
+}
+
+static IN_VEHICLE: std::sync::OnceLock<fn() -> Option<bool>> = std::sync::OnceLock::new();
+static SINK: std::sync::OnceLock<fn(Reading)> = std::sync::OnceLock::new();
+
+/// Optional, from the layer, once: whether the player sits in a vehicle by the game's own word (for example
+/// the natives IS_PED_SITTING_IN_ANY_VEHICLE and not IS_PED_ON_FOOT, see SPEC.md); `None` when it cannot
+/// tell. With it the mod never acts on foot (the player's car is otherwise found by its throttle alone, and
+/// a parked car beside the player can look like it). Without it, as before.
+pub fn set_in_vehicle(f: fn() -> Option<bool>) {
+    let _ = IN_VEHICLE.set(f);
+}
+
+/// Optional, from the layer, once: called with each update of the player's gearbox while the player sits in
+/// a vehicle, for a gauge drawn by the layer (rpm, limiter, gear, clutch).
+pub fn set_reading_sink(f: fn(Reading)) {
+    let _ = SINK.set(f);
+}
+
+fn in_vehicle() -> Option<bool> {
+    IN_VEHICLE.get().and_then(|f| f())
+}
+
+/// The clutch is held (manual, driving).
+static CLUTCH: AtomicBool = AtomicBool::new(false);
+/// The player's gearbox and its own drive state, while the clutch held replaced it (put back at the next
+/// update's entry, so the gearbox's own logic never sees ours).
+static DRIVE_SAVED: Mutex<Option<(u64, i32)>> = Mutex::new(None);
+
 /// Whether the player drives a car with a gearbox right now.
 fn driving() -> bool {
-    PLAYER.load(Relaxed) != 0 && ms().saturating_sub(PLAYER_SEEN.load(Relaxed)) < 300
+    // The layer's word first ([`set_in_vehicle`]): on foot beside a car whose throttle looks like the pad's,
+    // nothing.
+    in_vehicle() != Some(false)
+        && PLAYER.load(Relaxed) != 0
+        && ms().saturating_sub(PLAYER_SEEN.load(Relaxed)) < 300
 }
 
 /// Pad-side state of the two shift buttons.
@@ -191,8 +258,15 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
     TRIGGERS[0].store(left_trigger.to_bits(), Relaxed);
     TRIGGERS[1].store(right_trigger.to_bits(), Relaxed);
     let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
-    let (out, shift, toggled) = step(&mut side, buttons, now, driving(), MANUAL.load(Relaxed), *KEYS);
+    let (mut out, shift, toggled) = step(&mut side, buttons, now, driving(), MANUAL.load(Relaxed), *KEYS);
     drop(side);
+    let clutch = *CLUTCH_KEY != 0 && driving() && MANUAL.load(Relaxed) && buttons & *CLUTCH_KEY != 0;
+    if CLUTCH.swap(clutch, Relaxed) != clutch && *LOG {
+        tracing::info!(clutch, "manual gearbox: clutch {}", if clutch { "in" } else { "out" });
+    }
+    if clutch {
+        out &= !*CLUTCH_KEY;
+    }
     if toggled {
         let on = !MANUAL.load(Relaxed);
         MANUAL.store(on, Relaxed);
@@ -429,6 +503,11 @@ unsafe extern "C" fn update_entered(regs: *mut Regs) {
     if !pointer_ok(gb) {
         return;
     }
+    // The drive state the clutch replaced after the last update: the game's own back first.
+    if let Some((saved_gb, state)) = DRIVE_SAVED.lock().ok().and_then(|mut s| s.take_if(|s| s.0 == gb)) {
+        // SAFETY: the gearbox the title is about to update.
+        unsafe { wr(saved_gb, DRIVE_STATE, state) };
+    }
     // SAFETY: the update's float arguments as the thunk saved them; the fifth
     // argument on the caller's stack, above the return address (`ret` is that slot).
     let (throttle, idle, redline, revs_now) = unsafe {
@@ -472,8 +551,28 @@ unsafe extern "C" fn update_entered(regs: *mut Regs) {
         let share = if redline > 0.0 { (revs_now / redline).clamp(0.0, 1.5) } else { 0.0 };
         SHOWN_REVS.store(share.to_bits(), Relaxed);
         SHOWN_RPM.store((revs_now * 9.549_297).max(0.0) as u32, Relaxed);
+        // The layer's gauge ([`set_reading_sink`]): in manual and automatic alike, only while the player sits
+        // in a vehicle.
+        let shown_gear = if b.reverse >= 0 && b.engaged == b.reverse {
+            -1
+        } else if b.engaged < b.first {
+            0
+        } else {
+            b.engaged - b.first + 1
+        };
+        if in_vehicle() != Some(false)
+            && let Some(sink) = SINK.get()
+        {
+            sink(Reading {
+                rpm: (revs_now * 9.549_297).max(0.0),
+                top_rpm: redline * 9.549_297,
+                gear: shown_gear,
+                clutch: CLUTCH.load(Relaxed),
+                manual: MANUAL.load(Relaxed),
+            });
+        }
     }
-    if !player || PLAYER.load(Relaxed) != gb || !MANUAL.load(Relaxed) || !b.sane() {
+    if !player || PLAYER.load(Relaxed) != gb || !MANUAL.load(Relaxed) || !b.sane() || in_vehicle() == Some(false) {
         return;
     }
     // SAFETY: the ratio table of a sane gearbox has `gears` entries.
@@ -521,6 +620,17 @@ unsafe extern "C" fn update_returned(_rax: u64, slot: *mut u64) {
         *slot = ret;
         wr(gb, HIGHEST, highest);
         wr(gb, LOWEST, lowest);
+        // The clutch held: no torque to the wheels for the rest of this step (the drivetrain after the
+        // update reads the drive state); the game's own state goes back at the next update's entry.
+        if CLUTCH.load(Relaxed) && PLAYER.load(Relaxed) == gb {
+            let own: i32 = rd(gb, DRIVE_STATE);
+            if (0..=4).contains(&own) {
+                if let Ok(mut saved) = DRIVE_SAVED.lock() {
+                    *saved = Some((gb, own));
+                }
+                wr(gb, DRIVE_STATE, DRIVE_NONE);
+            }
+        }
     }
 }
 
@@ -570,13 +680,14 @@ fn hud_line() -> String {
     };
     let refused = ms().saturating_sub(REFUSED_AT.load(Relaxed)) < 600 && REFUSED_AT.load(Relaxed) != 0;
     format!(
-        "{} {} {} {:.3} {} {}",
+        "{} {} {} {:.3} {} {} {}",
         u8::from(driving()),
         u8::from(MANUAL.load(Relaxed)),
         gear,
         f32::from_bits(SHOWN_REVS.load(Relaxed)),
         SHOWN_RPM.load(Relaxed),
-        u8::from(refused)
+        u8::from(refused),
+        u8::from(CLUTCH.load(Relaxed))
     )
 }
 
@@ -627,7 +738,7 @@ pub unsafe fn install(base: usize) {
             at = format_args!("{:#x}", PREFERRED + UPDATE),
             manual = MANUAL.load(Relaxed),
             keys = ?*KEYS,
-            "manual gearbox hooked (both shift buttons together switch it; VICTORY_MANUAL_KEYS up,down)"
+            "manual gearbox hooked (both shift buttons together switch it; VICTORY_MANUAL_KEYS up,down; clutch VICTORY_MANUAL_CLUTCH)"
         ),
         Err(e) => tracing::warn!(error = %e, "manual gearbox: update 0x145199c60 not hooked (another build?)"),
     }

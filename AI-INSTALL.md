@@ -62,6 +62,13 @@ foot everything passes untouched). Call it once per reading, from the thread tha
 several pads into one, filter the merged reading. `patches/example-integration-victory-fork.diff` shows both edits on
 one fork.
 
+## 3b. Optional: the layer hooks
+
+If the layer can ask the game whether the player sits in a vehicle (natives in SPEC.md), register it once,
+with the install: `your_crate::manual_gearbox::set_in_vehicle(f)` where `f: fn() -> Option<bool>` (`None`:
+cannot tell). With it the mod never takes shift taps on foot. A layer that draws a gauge can take the
+readings with `set_reading_sink(f)` (`extras/larp-gauge` is one, for larp).
+
 ## 4. Build and test
 
 - `cargo test -p <crate> manual_gearbox`: 12 tests (pad logic, gear choice, player detection, the hook thunks).
@@ -74,7 +81,8 @@ one fork.
 
 ## 5. Tell the user
 
-Controls: B+X switch, B up, X down (hold for the normal actions), never L3+R3 as a toggle (game's special ability).
+Controls: B+X switch, B up, X down (hold for the normal actions), LB held the clutch (manual), never L3+R3 as a
+toggle (game's special ability).
 Optional env vars are in README.md. On Windows the gear display is `tools/Gear-Overlay.ps1 -File <hud file>` with
 `VICTORY_MANUAL_HUD=<hud file>` set for the game.
 

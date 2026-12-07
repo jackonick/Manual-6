@@ -28,7 +28,9 @@ reverse engineering (static analysis of the executable plus logged test drives).
 |---|---|---|
 | +0x08 | ptr | handling data (gear ratio table at +0xb8, count u16 at +0xc0, flags at +0xf0) |
 | +0x28 | ptr | gear ratios, f32 per gear index (reverse negative, forwards positive and descending) |
-| +0x58 / +0x60 | f32 | clutch now / target |
+| +0x50 | i32 | drive state (how the engine's torque reaches the wheels, below) |
+| +0x58 / +0x60 | f32 | clutch now / target (1.0 in: the update writes 1.0 to both when a shift completes) |
+| +0x6c | u8 | with drive states 1 and 2: set, no torque |
 | +0x70 | f32 | shift timer |
 | +0xc4 | i32 | engaged gear index |
 | +0xcc | i32 | wanted gear index |
@@ -40,6 +42,30 @@ reverse engineering (static analysis of the executable plus logged test drives).
 | +0xe8 | i32 | first forward gear index |
 
 Typical road car: 7 indices, reverse 0, first 1, top 6.
+
+## The drive state
+
+After the gearbox update the drivetrain update (`0x145198890`) passes the engine's torque through
+`0x145199b70(gearbox, torque)`, which gives the wheels, by the drive state at `+0x50`: **0** all of it; **1, 2**
+all of it unless the byte at `+0x6c` is set, then none; **3** none; **4** the torque times the clutch at `+0x58`;
+anything else none. The game's own shift goes through 3 and 4.
+
+The clutch: while it is held, the mod writes 3 to `+0x50` when the update returns (so the drivetrain after it
+drives no wheels and the engine revs free), and puts the game's own state back at the next update's entry, so
+the gearbox's own logic never sees it. Writing the clutch fields (`+0x58`/`+0x60`) does nothing outside a shift.
+
+## In a vehicle (1.0.2.1 natives)
+
+| Native | Id | Handler RVA | Arguments (cells) | Use |
+|---|---|---|---|---|
+| `IS_PED_SITTING_IN_ANY_VEHICLE` | `0x124601077D955A79` | `0x4BF6260` | ped (2) | true only while seated |
+| `IS_PED_ON_FOOT` | `0x4C80A64DFE011982` | `0x4BD1280` | ped (2) | |
+| `GET_VEHICLE_PED_IS_USING` | `0xE5D157829F6B52FE` | `0x4BF5050` | ped (2), 0 | keeps naming the last car on foot |
+| `IS_PED_IN_ANY_VEHICLE` | `0xE2DA35F466854298` | `0x4BF5E90` | ped (2), 3 flags | with the flags 0 it said yes on foot |
+| `GET_ENTITY_SPEED` | `0x5ACC207E04945AEF` | `0x3C0A900` | entity (2) | m/s |
+
+Sitting and not on foot, both: the player is in a vehicle. Natives run from a game script thread (larp calls
+them from its hook on `PLAYER_PED_ID`'s handler).
 
 ## How the mod uses it
 
