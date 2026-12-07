@@ -161,6 +161,65 @@ static KEYS: LazyLock<(u32, u32)> = LazyLock::new(|| {
 });
 
 static LOG: LazyLock<bool> = LazyLock::new(|| env_on("VICTORY_MANUAL_LOG"));
+/// `VICTORY_MANUAL_DUMP=1`: the player's gearbox and its handling data in the log, once a car (to find more
+/// of the car's figures: its power, its brakes).
+static DUMP: LazyLock<bool> = LazyLock::new(|| env_on("VICTORY_MANUAL_DUMP"));
+
+/// Whether `len` bytes at `at` are committed and readable (one region).
+fn readable(at: u64, len: u64) -> bool {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
+    // SAFETY: a query of our own address space into a struct of ours.
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let n = unsafe { VirtualQuery(at as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    n != 0
+        && info.State == MEM_COMMIT
+        && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+        && at + len <= info.BaseAddress as u64 + info.RegionSize as u64
+}
+
+/// # Safety
+/// `gb` is a live gearbox.
+unsafe fn dump(gb: u64, idle: f32, top: f32) {
+    let words = |at: u64, len: u64| -> String {
+        (0..len / 4)
+            .map(|i| {
+                // SAFETY: the caller's promise for the gearbox; the handling pointer checked below.
+                let bits: u32 = unsafe { rd(at, 4 * i) };
+                let v = f32::from_bits(bits);
+                if v.is_finite() && v != 0.0 && v.abs() > 1e-6 && v.abs() < 1e7 { format!("{v}") } else { format!("#{bits:x}") }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    tracing::info!(gearbox = format_args!("{gb:#x}"), idle_rpm = idle * 9.549_297, top_rpm = top * 9.549_297, words = %words(gb, 0x100), "manual gearbox dump: gearbox");
+    // SAFETY: as above.
+    let handling: u64 = unsafe { rd(gb, 0x08) };
+    // `VICTORY_MANUAL_DUMP_DIR=<folder>`: 64 KB around it in a file (raw bytes, 4 KB pages that are not
+    // readable left zero), named by the transmission's address, for offline search.
+    if pointer_ok(handling)
+        && let Some(dir) = std::env::var_os("VICTORY_MANUAL_DUMP_DIR")
+    {
+        let from = (handling & !0xfff).saturating_sub(0x8000);
+        let mut bytes = vec![0u8; 0x10000];
+        for page in 0..16u64 {
+            let at = from + page * 0x1000;
+            if readable(at, 0x1000) {
+                // SAFETY: committed, readable, a page of our own address space.
+                unsafe { std::ptr::copy_nonoverlapping(at as *const u8, bytes.as_mut_ptr().add(page as usize * 0x1000), 0x1000) };
+            }
+        }
+        let path = std::path::Path::new(&dir).join(format!("handling-{handling:x}-from-{from:x}-idle{:.0}-top{:.0}.bin", idle * 9.549_297, top * 9.549_297));
+        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &bytes)) {
+            Ok(()) => tracing::info!(path = %path.display(), "manual gearbox dump: 64 KB written"),
+            Err(e) => tracing::warn!(error = %e, "manual gearbox dump: not written"),
+        }
+    }
+    if pointer_ok(handling) {
+        for part in (0..4u64).take_while(|p| readable(handling + p * 0x100, 0x100)) {
+            tracing::info!(handling = format_args!("{handling:#x}"), from = format_args!("+{:#x}", part * 0x100), words = %words(handling + part * 0x100, 0x100), "manual gearbox dump: handling");
+        }
+    }
+}
 
 /// The clutch button: held in manual while driving, the drive is out after every gearbox update (the
 /// throttle revs the engine, the wheels are free), and the title does not see the button. `VICTORY_MANUAL_CLUTCH=<button>` (default LB, the game's holster / trunk button in a car;
@@ -260,11 +319,19 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
     let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
     let (mut out, shift, toggled) = step(&mut side, buttons, now, driving(), MANUAL.load(Relaxed), *KEYS);
     drop(side);
-    let clutch = *CLUTCH_KEY != 0 && driving() && MANUAL.load(Relaxed) && buttons & *CLUTCH_KEY != 0;
+    // In manual, in a car (by the layer's word when it has one, else the found car): the clutch button is
+    // the clutch's alone, held or not, so the game never gets it there (LB, the drive-by weapon, came
+    // through whenever the found car was lost for a moment, and in manual the press to put it away did not).
+    let in_car = match in_vehicle() {
+        Some(inside) => inside,
+        None => driving(),
+    };
+    let ours = *CLUTCH_KEY != 0 && MANUAL.load(Relaxed) && in_car;
+    let clutch = ours && buttons & *CLUTCH_KEY != 0;
     if CLUTCH.swap(clutch, Relaxed) != clutch && *LOG {
         tracing::info!(clutch, "manual gearbox: clutch {}", if clutch { "in" } else { "out" });
     }
-    if clutch {
+    if ours {
         out &= !*CLUTCH_KEY;
     }
     if toggled {
@@ -539,6 +606,10 @@ unsafe extern "C" fn update_entered(regs: *mut Regs) {
             HELD.store(-1, Relaxed);
             PENDING.store(0, Relaxed);
             tracing::info!(gearbox = format_args!("{gb:#x}"), gears = b.gears, first = b.first, "manual gearbox: the player's car found");
+            if *DUMP {
+                // SAFETY: the gearbox the title is updating; its handling pointer checked before it is read.
+                unsafe { dump(gb, idle, redline) };
+            }
         }
         PLAYER_SEEN.store(now, Relaxed);
     }
